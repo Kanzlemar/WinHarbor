@@ -26,8 +26,6 @@ from .widgets import (
     text,
 )
 from .workspace import task
-
-
 class FileSetView:
     def __init__(self, app, show_activity):
         self.app = app
@@ -118,93 +116,83 @@ class FileSetView:
 
         form.present()
 
-    def open(self, group, subset=None):
-        if group.id in self.opening:
-            return
-        stamp = (group.id, group.revision)
-        token = self.attempt[group.id] = object()
-        selection = replace(group, entries=tuple(e for e in group.entries if subset is None or e in subset))
-        self.opening.add(group.id)
-        retry = self.retries[stamp] = set()
-        self.app.refresh()
+    def edit(self, group):
+        form = self.app.dialogs.form(tr("ファイルセットを編集"), width=550, height=550)
+        entries = list(group.entries)
+        rows = listing()
 
-        def monitor(keys):
-            pending = dict(zip(keys, selection.entries))
-            deadlines = {}
-            warned = set()
+        def populate():
+            for item in entries:
+                file = row(Path(item.path).name, item.app_name)
+                self.app.program_icon(file, item.app_path)
+                replace_btn = button(tr("ファイルを選び直す"), lambda _, current=item: choose_file(
+                    form, lambda path: update_entry(current, path), multiple=False, programs=False),
+                    "document-open-symbolic", compact=True)
+                remove = button(tr("セットから外す"), lambda _, current=item: drop(current),
+                                "user-trash-symbolic", compact=True)
+                file.append(box(replace_btn, remove, horizontal=True, gap=6))
+                rows.append(file)
 
-            def check_started():
-                if not self.app.window.get_visible() or self.attempt.get(group.id) is not token:
-                    return GLib.SOURCE_REMOVE
-                with report_errors(lambda exc: error(self.app.window, exc)):
-                    for key in tuple(pending):
-                        job = self.app.jobs.get(key)
-                        if launch_failed(job) or job["error"]:
-                            ended = job["phase"] == "failed" and job["ended"] and (
-                                job["pid"] is None or job["code"] is not None)
-                            if ended:
-                                retry.add(pending.pop(key))
-                                self.app.refresh()
-                            elif job["ended"] or time.monotonic() >= deadlines.setdefault(key, time.monotonic() + 15):
-                                del pending[key]
-                            if key not in warned:
-                                warned.add(key)
-                                message = (tr("「{0}」を起動できませんでした。", job["title"]) if ended
-                                           else tr("「{0}」の起動中に問題がありました", job["title"]))
-                                self.app.notify(message, action=tr("ログを表示"),
-                                                callback=lambda record=job: self.app.dialogs.log(record))
-                        elif job["ended"] or (job["pid"] and time.monotonic() > deadlines.setdefault(key, time.monotonic() + 15)):
-                            del pending[key]
-                    return bool(pending)
-                return GLib.SOURCE_REMOVE
+        def update_entry(current, path):
+            try:
+                info = inspect_file(path)
+            except Problem as exc:
+                error(form, exc)
+                return
+            index = entries.index(current)
+            entries[index] = replace(current, path=str(Path(path)))
+            refresh_rows()
 
-            if pending:
-                GLib.timeout_add_seconds(1, check_started)
+        def drop(current):
+            if len(entries) <= 1:
+                error(form, tr("セットには少なくとも 1 つのファイルが必要です。"))
+                return
+            entries.remove(current)
+            refresh_rows()
 
-        def failed(exc):
-            self.opening.discard(group.id)
-            if isinstance(exc, file_sets.Interrupted):
-                retry.update(selection.entries[len(exc.keys):])
-                monitor(exc.keys)
+        def refresh_rows():
+            rows.remove_all()
+            populate()
+
+        populate()
+        form.append(rows)
+        form.append(button(tr("ファイルを追加"), self.app.guard(lambda: choose_file(
+            form, lambda paths: add_files(paths), multiple=True, programs=False)), "document-new-symbolic"))
+
+        def add_files(paths):
+            for path in paths:
+                try:
+                    info = inspect_file(path)
+                except Problem as exc:
+                    error(form, exc)
+                    return
+                entries.append(file_sets.Entry(str(Path(path)), None, None, None))
+            refresh_rows()
+
+        def save():
+            missing = [item for item in entries if item.app_id is None]
+            if missing:
+                error(form, tr("各ファイルを開くアプリケーションを選んでください。"))
+                return
+            try:
+                file_sets.save(self.app.jobs, group.name, [(item.path, {"id": item.app_id, "name": item.app_name, "path": item.app_path}) for item in entries], group)
+            except Problem as exc:
+                error(form, exc)
+                return
+            form.close()
             self.app.refresh()
-            if isinstance(exc, file_sets.ReviewRequired):
-                self.review(group, selection.entries, exc.issues)
-            else:
-                error(self.app.window, exc)
 
-        def started(keys):
-            self.opening.discard(group.id)
-            with self.app.store.transaction(write=True) as db:
-                self.app.store.set_preference(db, "recent-set", group.id)
-            self.app.refresh()
-            self.app.notify(tr("{0} 件のファイルを開いています", len(keys)),
-                            action=tr("実行状況"), callback=self.show_activity)
-            monitor(keys)
-
-        self.app.background(lambda: file_sets.open_all(self.app.jobs, selection), started, failed=failed)
+        form.submit(tr("保存"), save)
+        form.present()
 
     def confirm_remove(self, group):
-        def remove():
-            file_sets.remove(self.app.store, group)
-            self.app.refresh()
+        dialog = self.app.dialogs.confirm(
+            tr("「{0}」を削除しますか？", group.name),
+            tr("ファイルやアプリは削除されません。いつでももう一度セットに追加できます。"),
+            tr("削除"),
+        )
+        dialog.response(lambda response: self.remove(group) if response == "accept" else None)
 
-        alert(self.app.window, tr("「{0}」を削除しますか？", group.name),
-              tr("セットだけを削除します。ファイルとアプリは残ります。"),
-              confirm=tr("削除"), action=self.app.guard(remove))
-    def edit(self, group):
-        form = self.app.dialogs.form(tr("セットを編集"), width=550, height=500)
-        entries = list(group.entries)
-
-        def update_entry(index, new_path):
-            entries[index] = replace(entries[index], path=new_path)
-            self.edit(group)  # Refresh UI
-
-        for i, item in enumerate(entries):
-            row = box(horizontal=True, gap=10)
-            row.append(text(Path(item.path).name))
-            btn = button(tr("選び直す"), self.app.guard(lambda i=i: self.pick_file(i, entries, update_entry)), "document-open-symbolic")
-            row.append(btn)
-            form.append(row)
-
-        form.submit(tr("保存"), lambda: self.save_edited(group, entries))
-        form.present()
+    def remove(self, group):
+        file_sets.remove(self.app.store, group)
+        self.app.refresh()
