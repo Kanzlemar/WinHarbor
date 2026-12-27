@@ -73,6 +73,21 @@ def exercise():
     moved.rename(missing)
     click(app.body, "編集")
     form = dialog()
+    rows_in_edit = [row for row in children(form.body) if isinstance(row, Adw.ActionRow)]
+    def choose_replacement(parent, callback, **options):
+        callback([str(missing.with_suffix(".moved"))])
+    with patch("winharbor.file_set_view.choose_file", choose_replacement):
+        replace_buttons = [btn for row_item in rows_in_edit for btn in children(row_item) if btn.get_label() == "ファイルを選び直す"]
+        replace_buttons[0].clicked()
+    click(form, "保存")
+    yield from wait(lambda: not form.get_visible(), 10)
+    reconnected_group, = file_sets.saved_sets(app.store)
+    check("Reconnecting first file updates its path in place and keeps order/app",
+          reconnected_group.entries[0].path == str(missing.with_suffix(".moved")) and
+          reconnected_group.entries[0].app_id == group.entries[0].app_id and
+          len(reconnected_group.entries) == len(group.entries))
+    click(app.body, "編集")
+    form = dialog()
     click(form, "セットから外す")
     click(form, "保存")
     yield from wait(lambda: not form.get_visible(), 10)
