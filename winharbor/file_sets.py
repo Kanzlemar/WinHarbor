@@ -88,7 +88,7 @@ def save(jobs, name, pairs, existing=None):
             key = str(path)
             if key in existing_dict:
                 old_entry = existing_dict[key]
-                new_entries.append(replace(old_entry, app_id=target["id"], app_name=target["name"], app_path=target["path"]))
+                new_entries.append(replace(old_entry, path=str(path), app_id=target["id"], app_name=target["name"], app_path=target["path"]))
             else:
                 new_entries.append(_entry(jobs, path, target))
             seen.add(key)
