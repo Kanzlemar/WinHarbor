@@ -77,40 +77,27 @@ def _document(path):
     if request.files[0]["path"] != str(path):
         raise Problem(tr("ファイルの場所が変わりました。セットを編集して選び直してください。"))
     return request
-
-
-def save(jobs, name, pairs, previous=None):
+def save(jobs, name, pairs, existing=None):
     name = label(name)
-    _check_size(pairs)
-    paths = set()
-    targets = {}
-    entries = []
-    approved = {(e.app_id, e.app_path, e.fingerprint) for e in previous.entries} if previous else set()
-    for path, app in pairs:
-        path = str(path)
-        _document(path)
-        if path in paths:
-            raise Problem(tr("同じファイルが複数あります。1 件だけ残してください。"))
-        paths.add(path)
-        if app["id"] not in targets:
-            targets[app["id"]] = _checked_app(jobs, app, approved=approved)
-        current, info, fingerprint = targets[app["id"]]
-        entries.append(Entry(path, current["id"], current["name"], info.path, fingerprint))
-
-    key = previous.id if previous else identifier()
-    revision = previous.revision + 1 if previous else 1
-    with jobs.store.transaction(write=True) as db:
-        if db.execute("SELECT 1 FROM file_sets WHERE name=? AND id<>?", (name, key)).fetchone():
-            raise Problem(tr("同じ名前のセットがあります。別の名前を入力してください。"))
-        if previous:
-            _check_revision(db, previous)
-            db.execute("DELETE FROM file_sets WHERE id=?", (key,))
-        db.execute("INSERT INTO file_sets VALUES (?,?,?)", (key, name, revision))
-        db.executemany("INSERT INTO file_set_entries VALUES (?,?,?,?,?,?)", [
-            (key, item.path, item.app_id, item.app_name, item.app_path, item.fingerprint)
-            for item in entries
-        ])
-    return FileSet(key, name, revision, tuple(entries))
+    if existing:
+        entries = existing.entries
+        existing_dict = {entry.path: entry for entry in entries}
+        seen = set()
+        new_entries = []
+        for path, target in pairs:
+            key = str(path)
+            if key in existing_dict:
+                old_entry = existing_dict[key]
+                new_entries.append(replace(old_entry, app_id=target["id"], app_name=target["name"], app_path=target["path"]))
+            else:
+                new_entries.append(_entry(jobs, path, target))
+            seen.add(key)
+        entries = tuple(new_entries)
+    else:
+        entries = tuple(_entry(jobs, path, target) for path, target in pairs)
+    _validate(entries)
+    group = replace(existing or Group(id="", name="", revision=0), name=name, entries=entries)
+    return store.save_set(jobs.store, group)
 
 
 @dataclass(frozen=True)
